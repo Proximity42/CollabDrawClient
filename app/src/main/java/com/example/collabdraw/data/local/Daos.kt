@@ -9,7 +9,7 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface CachedBoardDao {
 
-    @Query("SELECT * FROM cached_boards ORDER BY lastOpenedAt DESC")
+    @Query("SELECT * FROM cached_boards ORDER BY serverUpdatedAt DESC")
     fun observeBoards(): Flow<List<CachedBoardEntity>>
 
     @Query("SELECT * FROM cached_boards WHERE boardId = :boardId LIMIT 1")

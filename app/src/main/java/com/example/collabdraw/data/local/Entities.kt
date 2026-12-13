@@ -4,11 +4,6 @@ import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
-/**
- * Кэш досок, к которым у пользователя есть доступ.
- *
- * boardId для серверной доски = serverId.toString().
- */
 @Entity(
     tableName = "cached_boards",
     indices = [
@@ -38,12 +33,6 @@ data class CachedBoardEntity(
     val syncState: String
 )
 
-/**
- * Кэш объектов рисования.
- *
- * boardId может быть serverId.toString() или localId для ещё
- * не синхронизированной локальной доски.
- */
 @Entity(
     tableName = "cached_board_objects",
     primaryKeys = ["boardId", "objectId"],
@@ -64,9 +53,6 @@ data class CachedBoardObjectEntity(
     val serverUpdatedAt: Long? = null
 )
 
-/**
- * Очередь операций, которые ещё не подтверждены сервером.
- */
 @Entity(
     tableName = "pending_operations",
     indices = [
@@ -89,15 +75,6 @@ data class PendingOperationEntity(
     val lastError: String? = null
 )
 
-/**
- * Локальная доска, созданная пользователем оффлайн.
- *
- * После создания доски на сервере нужно:
- * - заполнить serverId;
- * - заменить boardId у связанных pending_operations
- *   с localId на serverId;
- * - перевести syncState в SYNCED.
- */
 @Entity(
     tableName = "local_boards",
     indices = [
@@ -119,12 +96,6 @@ data class LocalBoardEntity(
     val serverId: Long? = null
 )
 
-/**
- * Данные текущей сессии.
- *
- * Токены в Room не шифруются. Для production их лучше
- * хранить в EncryptedSharedPreferences или Android Keystore.
- */
 @Entity(tableName = "session")
 data class SessionEntity(
     @PrimaryKey val id: Int = 1,
@@ -139,12 +110,6 @@ data class SessionEntity(
     val updatedAt: Long
 )
 
-/**
- * Настройки приложения.
- *
- * recentColorsJson и recentBrushesJson — JSON-массивы,
- * сериализованные на уровне репозитория.
- */
 @Entity(tableName = "app_settings")
 data class AppSettingsEntity(
     @PrimaryKey val id: Int = 1,
