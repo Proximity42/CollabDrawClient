@@ -19,7 +19,8 @@ data class Stroke(
     val id: String,
     val colorArgb: Long,
     val width: Float,
-    val points: List<StrokePoint>
+    val points: List<StrokePoint>,
+    val zIndex: Int = 0
 )
 
 fun Stroke.toPayload(): StrokePayload =
@@ -29,10 +30,11 @@ fun Stroke.toPayload(): StrokePayload =
         points = points
     )
 
-fun StrokePayload.toStroke(id: String): Stroke =
+fun StrokePayload.toStroke(id: String, zIndex: Int = 0): Stroke =
     Stroke(
         id = id,
         colorArgb = colorArgb,
         width = width,
-        points = points
+        points = points,
+        zIndex = zIndex
     )

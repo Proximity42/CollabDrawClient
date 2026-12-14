@@ -61,6 +61,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.collabdraw.data.model.Stroke
 import com.example.collabdraw.data.model.StrokePoint
+import com.example.collabdraw.data.remote.BoardConnectionState
 import java.util.UUID
 import kotlin.math.roundToInt
 
@@ -137,15 +138,26 @@ fun BoardScreen(
                 !state.boardFound -> BoardNotFoundContent(onBack = onBack)
                 else -> {
                     Column(modifier = Modifier.fillMaxSize()) {
-                        DrawingCanvas(
-                            strokes = state.strokes,
-                            selectedColor = selectedColor,
-                            brushWidth = brushWidth,
-                            onStrokeFinished = viewModel::addStroke,
+                        Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
-                        )
+                        ) {
+                            DrawingCanvas(
+                                strokes = state.strokes,
+                                selectedColor = selectedColor,
+                                brushWidth = brushWidth,
+                                onStrokeFinished = viewModel::addStroke,
+                                modifier = Modifier.fillMaxSize()
+                            )
+
+                            if (state.connectionState != BoardConnectionState.CONNECTED) {
+                                ConnectionBanner(
+                                    state = state.connectionState,
+                                    modifier = Modifier.align(Alignment.TopCenter)
+                                )
+                            }
+                        }
 
                         DrawingToolbar(
                             selectedColor = selectedColor,
@@ -179,6 +191,44 @@ fun BoardScreen(
                     Text("Отмена")
                 }
             }
+        )
+    }
+}
+
+@Composable
+private fun ConnectionBanner(
+    state: BoardConnectionState,
+    modifier: Modifier = Modifier
+) {
+    val text =
+        when (state) {
+            BoardConnectionState.CONNECTING -> "Подключение к доске…"
+            BoardConnectionState.RECONNECTING -> "Переподключение к серверу…"
+            BoardConnectionState.DISCONNECTED -> "Нет соединения — штрихи сохраняются локально"
+            BoardConnectionState.CONNECTED -> return
+        }
+
+    val background =
+        when (state) {
+            BoardConnectionState.DISCONNECTED -> MaterialTheme.colorScheme.errorContainer
+            else -> MaterialTheme.colorScheme.tertiaryContainer
+        }
+
+    val contentColor =
+        when (state) {
+            BoardConnectionState.DISCONNECTED -> MaterialTheme.colorScheme.onErrorContainer
+            else -> MaterialTheme.colorScheme.onTertiaryContainer
+        }
+
+    Surface(
+        color = background,
+        contentColor = contentColor,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Text(
+            text = text,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            style = MaterialTheme.typography.labelMedium
         )
     }
 }

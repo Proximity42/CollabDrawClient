@@ -4,6 +4,9 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.collabdraw.data.model.Stroke
+import com.example.collabdraw.data.remote.BoardConnectionState
+import com.example.collabdraw.data.remote.BoardSocketClient
+import com.example.collabdraw.data.remote.BoardSocketEvent
 import com.example.collabdraw.data.repository.BoardRepository
 import com.example.collabdraw.ui.common.toUserMessage
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -18,13 +21,15 @@ data class BoardUiState(
     val boardFound: Boolean = true,
     val title: String = "",
     val strokes: List<Stroke> = emptyList(),
-    val error: String? = null
+    val error: String? = null,
+    val connectionState: BoardConnectionState = BoardConnectionState.CONNECTING
 )
 
 @HiltViewModel
 class BoardViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
-    private val boardRepository: BoardRepository
+    private val boardRepository: BoardRepository,
+    private val socketClient: BoardSocketClient
 ) : ViewModel() {
 
     private val boardId: String = savedStateHandle.get<String>("boardId").orEmpty()
@@ -34,44 +39,66 @@ class BoardViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            val board = boardRepository.getBoard(boardId)
-
-            if (board == null) {
-                _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        boardFound = false
-                    )
+            launch {
+                socketClient.events.collect { event ->
+                    handleSocketEvent(event)
                 }
-                return@launch
             }
 
-            val strokes = boardRepository.getStrokes(boardId)
-
-            _uiState.update {
-                it.copy(
-                    isLoading = false,
-                    title = board.title,
-                    strokes = strokes
-                )
-            }
+            loadBoard()
         }
     }
 
-    fun addStroke(stroke: Stroke) {
-        _uiState.update {
-            it.copy(strokes = it.strokes + stroke)
+    override fun onCleared() {
+        socketClient.disconnect()
+        super.onCleared()
+    }
+
+    private suspend fun loadBoard() {
+        val board = boardRepository.getBoard(boardId)
+
+        if (board == null) {
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    boardFound = false,
+                    connectionState = BoardConnectionState.DISCONNECTED
+                )
+            }
+            return
         }
 
-        val zIndex = _uiState.value.strokes.lastIndex
+        val strokes = boardRepository.getStrokes(boardId)
+
+        _uiState.update {
+            it.copy(
+                isLoading = false,
+                title = board.title,
+                strokes = strokes
+            )
+        }
+
+        socketClient.connect(boardId)
+    }
+
+    fun addStroke(stroke: Stroke) {
+        val zIndex =
+            (_uiState.value.strokes.maxOfOrNull { it.zIndex } ?: -1) + 1
+        val strokeWithIndex = stroke.copy(zIndex = zIndex)
+
+        _uiState.update {
+            it.copy(strokes = it.strokes + strokeWithIndex)
+        }
 
         viewModelScope.launch {
-            boardRepository.saveStroke(boardId, stroke, zIndex)
+            boardRepository.saveStroke(boardId, strokeWithIndex, zIndex)
                 .onFailure { error ->
                     _uiState.update {
                         it.copy(error = error.toUserMessage())
                     }
                 }
+
+            socketClient.sendStroke(strokeWithIndex)
         }
     }
 
@@ -85,10 +112,68 @@ class BoardViewModel @Inject constructor(
                         it.copy(error = error.toUserMessage())
                     }
                 }
+
+            socketClient.sendClear()
         }
     }
 
     fun dismissError() {
         _uiState.update { it.copy(error = null) }
+    }
+
+    private suspend fun handleSocketEvent(event: BoardSocketEvent) {
+        when (event) {
+            is BoardSocketEvent.Joined -> {
+                val syncResult =
+                    boardRepository.syncFromServer(boardId, event.objects)
+
+                _uiState.update {
+                    it.copy(strokes = syncResult.strokes)
+                }
+
+                syncResult.unsynced.forEach { stroke ->
+                    socketClient.sendStroke(stroke)
+                }
+            }
+
+            is BoardSocketEvent.ObjectAdded -> {
+                val stroke = event.objectDto.toStroke() ?: return
+
+                boardRepository.saveServerStroke(boardId, event.objectDto)
+                    .onFailure { error ->
+                        _uiState.update {
+                            it.copy(error = error.toUserMessage())
+                        }
+                    }
+
+                _uiState.update { state ->
+                    state.copy(
+                        strokes =
+                            (state.strokes.filterNot { it.id == stroke.id } + stroke)
+                                .sortedWith(compareBy({ it.zIndex }, { it.id }))
+                    )
+                }
+            }
+
+            BoardSocketEvent.Cleared -> {
+                _uiState.update { it.copy(strokes = emptyList()) }
+                boardRepository.clearBoard(boardId)
+            }
+
+            is BoardSocketEvent.ConnectionChanged -> {
+                _uiState.update {
+                    it.copy(connectionState = event.state)
+                }
+            }
+
+            is BoardSocketEvent.Failed -> {
+                _uiState.update {
+                    it.copy(
+                        connectionState = BoardConnectionState.DISCONNECTED,
+                        error = event.message
+                    )
+                }
+            }
+        }
     }
 }
