@@ -14,6 +14,13 @@ data class BoardResponse(
 )
 
 @Serializable
+data class CreateBoardRequest(
+    val title: String,
+    val description: String? = null,
+    val visibility: String = "private"
+)
+
+@Serializable
 data class BoardDto(
     val id: Long,
     val title: String,
