@@ -17,27 +17,36 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ExitToApp
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.Dashboard
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -55,15 +64,25 @@ import java.util.Locale
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BoardListScreen(
+    onOpenBoard: (String) -> Unit,
     viewModel: BoardListViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    var showCreateDialog by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(state.error) {
         state.error?.let { message ->
             snackbarHostState.showSnackbar(message)
             viewModel.dismissError()
+        }
+    }
+
+    LaunchedEffect(state.createdBoardId) {
+        state.createdBoardId?.let { boardId ->
+            showCreateDialog = false
+            viewModel.consumeCreatedBoard()
+            onOpenBoard(boardId)
         }
     }
 
@@ -91,7 +110,20 @@ fun BoardListScreen(
                 }
             )
         },
-        snackbarHost = { SnackbarHost(snackbarHostState) }
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        floatingActionButton = {
+            FloatingActionButton(
+                onClick = {
+                    viewModel.clearCreateError()
+                    showCreateDialog = true
+                }
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Add,
+                    contentDescription = "Создать доску"
+                )
+            }
+        }
     ) { innerPadding ->
         Column(
             modifier = Modifier
@@ -121,12 +153,29 @@ fun BoardListScreen(
                             items = state.boards,
                             key = { it.boardId }
                         ) { board ->
-                            BoardCard(board = board)
+                            BoardCard(
+                                board = board,
+                                onClick = { onOpenBoard(board.boardId) }
+                            )
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showCreateDialog) {
+        CreateBoardDialog(
+            isLoading = state.isCreatingBoard,
+            error = state.createError,
+            onDismiss = {
+                viewModel.clearCreateError()
+                showCreateDialog = false
+            },
+            onCreate = { title, description, visibility ->
+                viewModel.createBoard(title, description, visibility)
+            }
+        )
     }
 }
 
@@ -181,8 +230,12 @@ private fun EmptyState(onRetry: () -> Unit) {
 }
 
 @Composable
-private fun BoardCard(board: CachedBoardEntity) {
+private fun BoardCard(
+    board: CachedBoardEntity,
+    onClick: () -> Unit
+) {
     Card(
+        onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainer
@@ -246,6 +299,103 @@ private fun BoardCard(board: CachedBoardEntity) {
             }
         }
     }
+}
+
+@Composable
+private fun CreateBoardDialog(
+    isLoading: Boolean,
+    error: String?,
+    onDismiss: () -> Unit,
+    onCreate: (title: String, description: String?, visibility: String) -> Unit
+) {
+    var title by rememberSaveable { mutableStateOf("") }
+    var description by rememberSaveable { mutableStateOf("") }
+    var visibility by rememberSaveable { mutableStateOf("private") }
+
+    AlertDialog(
+        onDismissRequest = {
+            if (!isLoading) onDismiss()
+        },
+        title = { Text("Новая доска") },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Название") },
+                    singleLine = true,
+                    enabled = !isLoading
+                )
+
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Описание") },
+                    minLines = 2,
+                    maxLines = 4,
+                    enabled = !isLoading
+                )
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = visibility == "private",
+                        onClick = { visibility = "private" },
+                        label = { Text("Приватная") },
+                        enabled = !isLoading
+                    )
+                    FilterChip(
+                        selected = visibility == "public",
+                        onClick = { visibility = "public" },
+                        label = { Text("Публичная") },
+                        enabled = !isLoading
+                    )
+                }
+
+                error?.let { message ->
+                    Text(
+                        text = message,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    onCreate(
+                        title,
+                        description.takeIf { it.isNotBlank() },
+                        visibility
+                    )
+                },
+                enabled = title.isNotBlank() && !isLoading
+            ) {
+                if (isLoading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp
+                    )
+                } else {
+                    Text("Создать")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                enabled = !isLoading
+            ) {
+                Text("Отмена")
+            }
+        }
+    )
 }
 
 @Composable

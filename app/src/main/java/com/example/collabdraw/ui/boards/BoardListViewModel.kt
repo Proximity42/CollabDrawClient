@@ -19,7 +19,10 @@ import kotlinx.coroutines.launch
 data class BoardListUiState(
     val boards: List<CachedBoardEntity> = emptyList(),
     val isLoading: Boolean = false,
-    val error: String? = null
+    val error: String? = null,
+    val isCreatingBoard: Boolean = false,
+    val createError: String? = null,
+    val createdBoardId: String? = null
 )
 
 @HiltViewModel
@@ -77,6 +80,55 @@ class BoardListViewModel @Inject constructor(
 
     fun dismissError() {
         _uiState.update { it.copy(error = null) }
+    }
+
+    fun createBoard(
+        title: String,
+        description: String?,
+        visibility: String
+    ) {
+        if (_uiState.value.isCreatingBoard) return
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isCreatingBoard = true,
+                    createError = null
+                )
+            }
+
+            boardRepository.createBoard(title, description, visibility)
+                .fold(
+                    onSuccess = { board ->
+                        _uiState.update {
+                            it.copy(
+                                isCreatingBoard = false,
+                                createdBoardId = board.boardId
+                            )
+                        }
+                    },
+                    onFailure = { error ->
+                        if (error.isUnauthorized()) {
+                            authRepository.logout()
+                        } else {
+                            _uiState.update {
+                                it.copy(
+                                    isCreatingBoard = false,
+                                    createError = error.toUserMessage()
+                                )
+                            }
+                        }
+                    }
+                )
+        }
+    }
+
+    fun consumeCreatedBoard() {
+        _uiState.update { it.copy(createdBoardId = null) }
+    }
+
+    fun clearCreateError() {
+        _uiState.update { it.copy(createError = null) }
     }
 
     fun logout() {

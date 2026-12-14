@@ -15,8 +15,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
 import com.example.collabdraw.data.repository.SessionState
 import com.example.collabdraw.ui.auth.AuthScreen
+import com.example.collabdraw.ui.board.BoardScreen
 import com.example.collabdraw.ui.boards.BoardListScreen
 
 @Composable
@@ -28,7 +34,38 @@ fun CollabDrawApp(
     when (sessionState) {
         SessionState.Loading -> LoadingScreen()
         SessionState.Unauthenticated -> AuthScreen()
-        is SessionState.Authenticated -> BoardListScreen()
+        is SessionState.Authenticated -> AuthenticatedNavHost()
+    }
+}
+
+@Composable
+private fun AuthenticatedNavHost() {
+    val navController = rememberNavController()
+
+    NavHost(
+        navController = navController,
+        startDestination = "boards"
+    ) {
+        composable("boards") {
+            BoardListScreen(
+                onOpenBoard = { boardId ->
+                    navController.navigate("board/$boardId")
+                }
+            )
+        }
+
+        composable(
+            route = "board/{boardId}",
+            arguments = listOf(
+                navArgument("boardId") {
+                    type = NavType.StringType
+                }
+            )
+        ) {
+            BoardScreen(
+                onBack = { navController.popBackStack() }
+            )
+        }
     }
 }
 
