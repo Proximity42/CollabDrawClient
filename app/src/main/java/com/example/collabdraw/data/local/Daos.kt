@@ -58,6 +58,13 @@ interface CachedBoardObjectDao {
         updatedAfter: Long
     ): List<CachedBoardObjectEntity>
 
+    @Query(
+        "SELECT * FROM cached_board_objects " +
+            "WHERE boardId = :boardId AND isDeleted = 0 " +
+            "ORDER BY zIndex ASC, objectId ASC"
+    )
+    suspend fun getObjects(boardId: String): List<CachedBoardObjectEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: CachedBoardObjectEntity)
 
