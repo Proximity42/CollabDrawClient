@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -9,6 +11,18 @@ plugins {
 ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
 }
+
+val localProperties =
+    Properties().apply {
+        val file = rootProject.file("local.properties")
+        if (file.exists()) {
+            file.inputStream().use { load(it) }
+        }
+    }
+
+val apiBaseUrl =
+    localProperties.getProperty("API_BASE_URL")
+        ?: providers.gradleProperty("API_BASE_URL").orElse("http://10.0.2.2:4000/").get()
 
 android {
     namespace = "com.example.collabdraw"
@@ -28,7 +42,7 @@ android {
         buildConfigField(
             "String",
             "API_BASE_URL",
-            "\"http://10.0.2.2:4000/\""
+            "\"$apiBaseUrl\""
         )
     }
 
