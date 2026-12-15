@@ -15,6 +15,12 @@ data class StrokePayload(
     val points: List<StrokePoint>
 )
 
+@Serializable
+data class PendingStrokePayload(
+    val zIndex: Int,
+    val stroke: StrokePayload
+)
+
 data class Stroke(
     val id: String,
     val colorArgb: Long,

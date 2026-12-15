@@ -8,6 +8,11 @@ import com.example.collabdraw.data.local.CachedBoardDao
 import com.example.collabdraw.data.local.CachedBoardEntity
 import com.example.collabdraw.data.local.CachedBoardObjectDao
 import com.example.collabdraw.data.local.CachedBoardObjectEntity
+import com.example.collabdraw.data.local.OperationType
+import com.example.collabdraw.data.local.PendingOperationDao
+import com.example.collabdraw.data.local.PendingOperationEntity
+import com.example.collabdraw.data.local.PendingOperationState
+import com.example.collabdraw.data.model.PendingStrokePayload
 import com.example.collabdraw.data.model.Stroke
 import com.example.collabdraw.data.model.StrokePayload
 import com.example.collabdraw.data.model.toPayload
@@ -18,14 +23,15 @@ import com.example.collabdraw.data.remote.dto.BoardObjectDto
 import com.example.collabdraw.data.remote.dto.CreateBoardRequest
 import com.example.collabdraw.data.remote.safeApiCall
 import java.time.Instant
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.json.Json
 
-data class BoardSyncResult(
+data class OfflineSyncPlan(
     val strokes: List<Stroke>,
-    val unsynced: List<Stroke>
+    val operations: List<PendingOperationEntity>
 )
 
 @Singleton
@@ -34,6 +40,7 @@ class BoardRepository @Inject constructor(
     private val database: AppDatabase,
     private val cachedBoardDao: CachedBoardDao,
     private val cachedBoardObjectDao: CachedBoardObjectDao,
+    private val pendingOperationDao: PendingOperationDao,
     private val json: Json,
     private val sessionRepository: SessionRepository
 ) {
@@ -52,8 +59,23 @@ class BoardRepository @Inject constructor(
             val boards = response.data.map { it.toEntity() }
 
             database.withTransaction {
+                val boardsWithDirtyState =
+                    boards.map { board ->
+                        val pendingCount = pendingOperationDao.countForBoard(board.boardId)
+
+                        board.copy(
+                            isDirty = pendingCount > 0,
+                            syncState =
+                                if (pendingCount > 0) {
+                                    BoardSyncState.PENDING
+                                } else {
+                                    BoardSyncState.SYNCED
+                                }
+                        )
+                    }
+
                 cachedBoardDao.clear()
-                cachedBoardDao.upsertAll(boards)
+                cachedBoardDao.upsertAll(boardsWithDirtyState)
             }
         }
 
@@ -90,30 +112,46 @@ class BoardRepository @Inject constructor(
         cachedBoardObjectDao.getObjects(boardId)
             .mapNotNull { it.toStroke() }
 
-    suspend fun saveStroke(
+    suspend fun enqueueStroke(
         boardId: String,
-        stroke: Stroke,
-        zIndex: Int
-    ): Result<Unit> =
+        stroke: Stroke
+    ): Result<PendingOperationEntity> =
         safeApiCall {
-            val payload =
-                json.encodeToString(
-                    StrokePayload.serializer(),
-                    stroke.toPayload()
+            val now = System.currentTimeMillis()
+            val operation = newAddOperation(boardId, stroke, now)
+
+            database.withTransaction {
+                cachedBoardObjectDao.upsert(stroke.toLocalEntity(boardId, now))
+                pendingOperationDao.insert(operation)
+                updateBoardDirtyState(boardId)
+            }
+
+            operation
+        }
+
+    suspend fun enqueueClear(boardId: String): Result<PendingOperationEntity> =
+        safeApiCall {
+            val now = System.currentTimeMillis()
+
+            val operation =
+                PendingOperationEntity(
+                    operationId = UUID.randomUUID().toString(),
+                    boardId = boardId,
+                    objectId = null,
+                    opType = OperationType.CLEAR_BOARD,
+                    payloadJson = "{}",
+                    createdAt = now,
+                    state = PendingOperationState.PENDING
                 )
 
-            cachedBoardObjectDao.upsert(
-                CachedBoardObjectEntity(
-                    boardId = boardId,
-                    objectId = stroke.id,
-                    kind = "stroke",
-                    payloadJson = payload,
-                    zIndex = zIndex,
-                    version = 1,
-                    isDeleted = false,
-                    updatedAt = System.currentTimeMillis()
-                )
-            )
+            database.withTransaction {
+                cachedBoardObjectDao.deleteForBoard(boardId)
+                pendingOperationDao.clearForBoard(boardId)
+                pendingOperationDao.insert(operation)
+                updateBoardDirtyState(boardId)
+            }
+
+            operation
         }
 
     suspend fun saveServerStroke(
@@ -122,75 +160,276 @@ class BoardRepository @Inject constructor(
     ): Result<Unit> =
         safeApiCall {
             val now = System.currentTimeMillis()
-            val entity = objectDto.toObjectEntity(boardId, now)
-                ?: error("Неподдерживаемый объект доски")
+            val entity =
+                objectDto.toObjectEntity(boardId, now)
+                    ?: error("Неподдерживаемый объект доски")
 
-            cachedBoardObjectDao.upsert(entity)
+            database.withTransaction {
+                cachedBoardObjectDao.upsert(entity)
+                pendingOperationDao.deleteAddForObject(boardId, objectDto.objectId)
+                updateBoardDirtyState(boardId)
+            }
+        }
+
+    suspend fun acknowledgeOperation(operationId: String): Result<Unit> =
+        safeApiCall {
+            database.withTransaction {
+                val operation =
+                    pendingOperationDao.getByOperationId(operationId)
+                        ?: return@withTransaction
+
+                if (operation.opType == OperationType.ADD_OBJECT) {
+                    operation.objectId?.let { objectId ->
+                        val entity =
+                            cachedBoardObjectDao.getObjects(operation.boardId)
+                                .firstOrNull { it.objectId == objectId }
+
+                        if (entity != null) {
+                            val now = System.currentTimeMillis()
+                            cachedBoardObjectDao.upsert(
+                                entity.copy(
+                                    serverUpdatedAt = now,
+                                    updatedAt = now
+                                )
+                            )
+                        }
+                    }
+                }
+
+                pendingOperationDao.deleteByOperationId(operationId)
+                updateBoardDirtyState(operation.boardId)
+            }
+        }
+
+    suspend fun markOperationFailed(
+        operationId: String,
+        message: String
+    ) {
+        val operation = pendingOperationDao.getByOperationId(operationId) ?: return
+        pendingOperationDao.scheduleRetry(operation.id, message)
+    }
+
+    suspend fun clearLocalObjects(boardId: String): Result<Unit> =
+        safeApiCall {
+            cachedBoardObjectDao.deleteForBoard(boardId)
         }
 
     /**
-     * Синхронизирует локальный кэш с состоянием, полученным при join.
+     * Готовит план синхронизации после join/sync.
      *
-     * Сервер является источником истины для уже синхронизированных объектов.
-     * Локальные объекты с serverUpdatedAt = null считаются несинхронизированными
-     * и остаются в кэше — их нужно отправить после подключения.
+     * - серверные объекты имеют приоритет для уже синхронизированных данных;
+     * - pending-операции отправляются после применения серверного состояния;
+     * - pending clear применяется, только если на сервере нет объектов
+     *   новее этого clear (сравнение по updated_at / createdAt);
+     * - локальные несинхронизированные объекты без pending-операции
+     *   мигрируются в очередь автоматически.
      */
-    suspend fun syncFromServer(
+    suspend fun reconcileForSync(
         boardId: String,
-        objects: List<BoardObjectDto>
-    ): BoardSyncResult =
+        serverObjects: List<BoardObjectDto>
+    ): OfflineSyncPlan =
         database.withTransaction {
             val now = System.currentTimeMillis()
-            val serverObjects =
-                objects
+            pendingOperationDao.resetInFlight()
+
+            var pending =
+                pendingOperationDao.getAllForBoard(boardId)
+                    .sortedWith(compareBy({ it.createdAt }, { it.id }))
+
+            val serverObjectsById =
+                serverObjects
                     .filter { it.kind == "stroke" && it.payload != null }
                     .associateBy { it.objectId }
 
             val localObjects = cachedBoardObjectDao.getObjects(boardId)
+            val pendingAddIds =
+                pending
+                    .filter { it.opType == OperationType.ADD_OBJECT }
+                    .mapNotNull { it.objectId }
+                    .toSet()
 
-            localObjects.forEach { local ->
-                val missingOnServer =
-                    local.kind == "stroke" &&
-                        local.serverUpdatedAt != null &&
-                        !serverObjects.containsKey(local.objectId)
-
-                if (missingOnServer) {
-                    cachedBoardObjectDao.delete(boardId, local.objectId)
-                }
-            }
-
-            val serverEntities =
-                serverObjects.values.mapNotNull {
-                    it.toObjectEntity(boardId, now)
-                }
-
-            if (serverEntities.isNotEmpty()) {
-                cachedBoardObjectDao.upsertAll(serverEntities)
-            }
-
-            val unsyncedObjects =
+            val legacyOperations =
                 localObjects
                     .filter {
                         it.kind == "stroke" &&
                             it.serverUpdatedAt == null &&
-                            !serverObjects.containsKey(it.objectId)
+                            it.objectId !in pendingAddIds
                     }
-                    .mapNotNull { it.toStroke() }
+                    .mapNotNull { entity ->
+                        val stroke = entity.toStroke() ?: return@mapNotNull null
+                        newAddOperation(boardId, stroke, now)
+                    }
+
+            if (legacyOperations.isNotEmpty()) {
+                pendingOperationDao.insertAll(legacyOperations)
+                pending =
+                    (pending + legacyOperations)
+                        .sortedWith(compareBy({ it.createdAt }, { it.id }))
+            }
+
+            val pendingClear =
+                pending
+                    .filter { it.opType == OperationType.CLEAR_BOARD }
+                    .maxByOrNull { it.createdAt }
+
+            val serverMaxUpdatedAt =
+                serverObjectsById.values
+                    .mapNotNull { it.updatedAt.toEpochMillis() }
+                    .maxOrNull()
+
+            val staleClear =
+                pendingClear != null &&
+                    serverMaxUpdatedAt != null &&
+                    serverMaxUpdatedAt > pendingClear.createdAt
+
+            if (staleClear) {
+                val clear = requireNotNull(pendingClear)
+                pendingOperationDao.deleteByOperationId(clear.operationId)
+                pending = pending.filterNot { it.operationId == clear.operationId }
+            }
+
+            val clearKept = pendingClear != null && !staleClear
+
+            if (!clearKept) {
+                val pendingAdds =
+                    pending.filter {
+                        it.opType == OperationType.ADD_OBJECT && it.objectId != null
+                    }
+
+                val droppedOperations =
+                    pendingAdds.filter { serverObjectsById.containsKey(it.objectId) }
+
+                droppedOperations.forEach {
+                    pendingOperationDao.deleteByOperationId(it.operationId)
+                }
+
+                val droppedIds = droppedOperations.map { it.operationId }.toSet()
+                pending = pending.filterNot { it.operationId in droppedIds }
+            }
+
+            val remainingAdds =
+                pending.filter {
+                    it.opType == OperationType.ADD_OBJECT && it.objectId != null
+                }
+
+            val pendingStrokes = remainingAdds.mapNotNull { it.toQueuedStroke() }
+            val pendingEntities =
+                remainingAdds.mapNotNull { operation ->
+                    operation.toQueuedStroke()?.toLocalEntity(boardId, now)
+                }
 
             val serverStrokes =
-                serverObjects.values.mapNotNull { it.toStroke() }
+                if (clearKept) {
+                    emptyList()
+                } else {
+                    serverObjectsById.values.mapNotNull { it.toStroke() }
+                }
 
-            BoardSyncResult(
-                strokes = (serverStrokes + unsyncedObjects)
-                    .sortedWith(compareBy({ it.zIndex }, { it.id })),
-                unsynced = unsyncedObjects
+            val serverEntities =
+                if (clearKept) {
+                    emptyList()
+                } else {
+                    serverObjectsById.values.mapNotNull {
+                        it.toObjectEntity(boardId, now)
+                    }
+                }
+
+            val desiredEntities =
+                (serverEntities + pendingEntities).distinctBy { it.objectId }
+            val desiredStrokes =
+                (serverStrokes + pendingStrokes).distinctBy { it.id }
+
+            cachedBoardObjectDao.deleteForBoard(boardId)
+
+            if (desiredEntities.isNotEmpty()) {
+                cachedBoardObjectDao.upsertAll(desiredEntities)
+            }
+
+            val hasPending = pending.isNotEmpty()
+            cachedBoardDao.setSyncState(
+                boardId,
+                hasPending,
+                if (hasPending) BoardSyncState.PENDING else BoardSyncState.SYNCED
+            )
+
+            OfflineSyncPlan(
+                strokes =
+                    desiredStrokes.sortedWith(
+                        compareBy({ it.zIndex }, { it.id })
+                    ),
+                operations = pending
             )
         }
 
-    suspend fun clearBoard(boardId: String): Result<Unit> =
-        safeApiCall {
-            cachedBoardObjectDao.deleteForBoard(boardId)
-        }
+    fun strokeForOperation(operation: PendingOperationEntity): Stroke? =
+        operation.toQueuedStroke()
+
+    private suspend fun updateBoardDirtyState(boardId: String) {
+        val pendingCount = pendingOperationDao.countForBoard(boardId)
+
+        cachedBoardDao.setSyncState(
+            boardId,
+            pendingCount > 0,
+            if (pendingCount > 0) BoardSyncState.PENDING else BoardSyncState.SYNCED
+        )
+    }
+
+    private fun newAddOperation(
+        boardId: String,
+        stroke: Stroke,
+        now: Long
+    ): PendingOperationEntity =
+        PendingOperationEntity(
+            operationId = UUID.randomUUID().toString(),
+            boardId = boardId,
+            objectId = stroke.id,
+            opType = OperationType.ADD_OBJECT,
+            payloadJson =
+                json.encodeToString(
+                    PendingStrokePayload.serializer(),
+                    PendingStrokePayload(
+                        zIndex = stroke.zIndex,
+                        stroke = stroke.toPayload()
+                    )
+                ),
+            createdAt = now,
+            state = PendingOperationState.PENDING
+        )
+
+    private fun PendingOperationEntity.toQueuedStroke(): Stroke? {
+        if (opType != OperationType.ADD_OBJECT) return null
+
+        val objectId = objectId ?: return null
+        val payload =
+            runCatching {
+                json.decodeFromString(
+                    PendingStrokePayload.serializer(),
+                    payloadJson
+                )
+            }.getOrNull() ?: return null
+
+        return payload.stroke.toStroke(objectId, payload.zIndex)
+    }
+
+    private fun Stroke.toLocalEntity(
+        boardId: String,
+        now: Long
+    ): CachedBoardObjectEntity =
+        CachedBoardObjectEntity(
+            boardId = boardId,
+            objectId = id,
+            kind = "stroke",
+            payloadJson =
+                json.encodeToString(
+                    StrokePayload.serializer(),
+                    toPayload()
+                ),
+            zIndex = zIndex,
+            version = 1,
+            isDeleted = false,
+            updatedAt = now,
+            serverUpdatedAt = null
+        )
 
     private fun CachedBoardObjectEntity.toStroke(): Stroke? {
         if (kind != "stroke") return null

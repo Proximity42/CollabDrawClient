@@ -3,6 +3,7 @@ package com.example.collabdraw.ui.board
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.collabdraw.data.local.OperationType
 import com.example.collabdraw.data.model.Stroke
 import com.example.collabdraw.data.remote.BoardConnectionState
 import com.example.collabdraw.data.remote.BoardSocketClient
@@ -91,14 +92,18 @@ class BoardViewModel @Inject constructor(
         }
 
         viewModelScope.launch {
-            boardRepository.saveStroke(boardId, strokeWithIndex, zIndex)
+            boardRepository.enqueueStroke(boardId, strokeWithIndex)
+                .onSuccess { operation ->
+                    socketClient.sendStroke(
+                        strokeWithIndex,
+                        operation.operationId
+                    )
+                }
                 .onFailure { error ->
                     _uiState.update {
                         it.copy(error = error.toUserMessage())
                     }
                 }
-
-            socketClient.sendStroke(strokeWithIndex)
         }
     }
 
@@ -106,14 +111,15 @@ class BoardViewModel @Inject constructor(
         _uiState.update { it.copy(strokes = emptyList()) }
 
         viewModelScope.launch {
-            boardRepository.clearBoard(boardId)
+            boardRepository.enqueueClear(boardId)
+                .onSuccess { operation ->
+                    socketClient.sendClear(operation.operationId)
+                }
                 .onFailure { error ->
                     _uiState.update {
                         it.copy(error = error.toUserMessage())
                     }
                 }
-
-            socketClient.sendClear()
         }
     }
 
@@ -123,16 +129,29 @@ class BoardViewModel @Inject constructor(
 
     private suspend fun handleSocketEvent(event: BoardSocketEvent) {
         when (event) {
-            is BoardSocketEvent.Joined -> {
-                val syncResult =
-                    boardRepository.syncFromServer(boardId, event.objects)
+            is BoardSocketEvent.Synced -> {
+                val syncPlan =
+                    boardRepository.reconcileForSync(boardId, event.objects)
 
                 _uiState.update {
-                    it.copy(strokes = syncResult.strokes)
+                    it.copy(strokes = syncPlan.strokes)
                 }
 
-                syncResult.unsynced.forEach { stroke ->
-                    socketClient.sendStroke(stroke)
+                syncPlan.operations.forEach { operation ->
+                    when (operation.opType) {
+                        OperationType.CLEAR_BOARD -> {
+                            socketClient.sendClear(operation.operationId)
+                        }
+
+                        OperationType.ADD_OBJECT -> {
+                            boardRepository.strokeForOperation(operation)?.let { stroke ->
+                                socketClient.sendStroke(
+                                    stroke,
+                                    operation.operationId
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -157,7 +176,7 @@ class BoardViewModel @Inject constructor(
 
             BoardSocketEvent.Cleared -> {
                 _uiState.update { it.copy(strokes = emptyList()) }
-                boardRepository.clearBoard(boardId)
+                boardRepository.clearLocalObjects(boardId)
             }
 
             is BoardSocketEvent.ConnectionChanged -> {
@@ -172,6 +191,21 @@ class BoardViewModel @Inject constructor(
                         connectionState = BoardConnectionState.DISCONNECTED,
                         error = event.message
                     )
+                }
+            }
+
+            is BoardSocketEvent.OperationAcknowledged -> {
+                if (event.success) {
+                    boardRepository.acknowledgeOperation(event.operationId)
+                } else {
+                    boardRepository.markOperationFailed(
+                        event.operationId,
+                        "Сервер отклонил операцию"
+                    )
+
+                    _uiState.update {
+                        it.copy(error = "Не удалось синхронизировать операцию")
+                    }
                 }
             }
         }

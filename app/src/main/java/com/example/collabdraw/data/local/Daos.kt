@@ -114,6 +114,24 @@ interface PendingOperationDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertAll(operations: List<PendingOperationEntity>)
 
+    @Query("SELECT * FROM pending_operations WHERE operationId = :operationId LIMIT 1")
+    suspend fun getByOperationId(operationId: String): PendingOperationEntity?
+
+    @Query("SELECT * FROM pending_operations WHERE boardId = :boardId ORDER BY createdAt ASC, id ASC")
+    suspend fun getAllForBoard(boardId: String): List<PendingOperationEntity>
+
+    @Query("SELECT COUNT(*) FROM pending_operations WHERE boardId = :boardId")
+    suspend fun countForBoard(boardId: String): Int
+
+    @Query("DELETE FROM pending_operations WHERE operationId = :operationId")
+    suspend fun deleteByOperationId(operationId: String)
+
+    @Query(
+        "DELETE FROM pending_operations " +
+            "WHERE boardId = :boardId AND objectId = :objectId AND opType = 'add_object'"
+    )
+    suspend fun deleteAddForObject(boardId: String, objectId: String)
+
     @Query("UPDATE pending_operations SET state = 'in_flight' WHERE id IN (:ids)")
     suspend fun markInFlight(ids: List<Long>)
 

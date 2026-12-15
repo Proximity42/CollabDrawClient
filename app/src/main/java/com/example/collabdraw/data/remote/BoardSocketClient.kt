@@ -8,6 +8,7 @@ import com.example.collabdraw.data.remote.dto.BoardJoinResponse
 import com.example.collabdraw.data.remote.dto.BoardObjectDto
 import com.example.collabdraw.data.repository.SessionRepository
 import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
@@ -49,9 +50,8 @@ enum class BoardConnectionState {
 }
 
 sealed interface BoardSocketEvent {
-    data class Joined(
-        val objects: List<BoardObjectDto>,
-        val role: String?
+    data class Synced(
+        val objects: List<BoardObjectDto>
     ) : BoardSocketEvent
 
     data class ObjectAdded(
@@ -67,6 +67,11 @@ sealed interface BoardSocketEvent {
     data class Failed(
         val message: String
     ) : BoardSocketEvent
+
+    data class OperationAcknowledged(
+        val operationId: String,
+        val success: Boolean
+    ) : BoardSocketEvent
 }
 
 @Singleton
@@ -79,6 +84,7 @@ class BoardSocketClient @Inject constructor(
     private val refCounter = AtomicLong(0)
     private val generation = AtomicInteger(0)
     private val reconnectAttempt = AtomicInteger(0)
+    private val pendingRequests = ConcurrentHashMap<String, String>()
 
     private val _events = MutableSharedFlow<BoardSocketEvent>(
         extraBufferCapacity = 128
@@ -96,6 +102,12 @@ class BoardSocketClient @Inject constructor(
 
     @Volatile
     private var joinRef: String? = null
+
+    @Volatile
+    private var syncRef: String? = null
+
+    @Volatile
+    private var joinResponseObjects: List<BoardObjectDto> = emptyList()
 
     @Volatile
     private var closedByUser: Boolean = false
@@ -150,13 +162,14 @@ class BoardSocketClient @Inject constructor(
         )
     }
 
-    fun sendStroke(stroke: Stroke): Boolean {
+    fun sendStroke(stroke: Stroke, operationId: String): Boolean {
         val currentSocket = socket ?: return false
         val currentJoinRef = joinRef ?: return false
         val currentTopic = topic() ?: return false
 
         if (!joined || closedByUser) return false
 
+        val ref = nextRef()
         val payload =
             buildJsonObject {
                 put("object_id", stroke.id)
@@ -174,32 +187,47 @@ class BoardSocketClient @Inject constructor(
         val message =
             buildJsonArray {
                 add(currentJoinRef)
-                add(nextRef())
+                add(ref)
                 add(currentTopic)
                 add("new_stroke")
                 add(payload)
             }
 
-        return currentSocket.send(message.toString())
+        pendingRequests[ref] = operationId
+        val sent = currentSocket.send(message.toString())
+
+        if (!sent) {
+            pendingRequests.remove(ref)
+        }
+
+        return sent
     }
 
-    fun sendClear(): Boolean {
+    fun sendClear(operationId: String): Boolean {
         val currentSocket = socket ?: return false
         val currentJoinRef = joinRef ?: return false
         val currentTopic = topic() ?: return false
 
         if (!joined || closedByUser) return false
 
+        val ref = nextRef()
         val message =
             buildJsonArray {
                 add(currentJoinRef)
-                add(nextRef())
+                add(ref)
                 add(currentTopic)
                 add("clear")
                 add(buildJsonObject { })
             }
 
-        return currentSocket.send(message.toString())
+        pendingRequests[ref] = operationId
+        val sent = currentSocket.send(message.toString())
+
+        if (!sent) {
+            pendingRequests.remove(ref)
+        }
+
+        return sent
     }
 
     private fun openSocket(currentBoardId: String, token: String) {
@@ -279,9 +307,7 @@ class BoardSocketClient @Inject constructor(
 
         when (event) {
             "phx_reply" -> {
-                if (ref != null && ref == joinRef) {
-                    handleJoinReply(payload)
-                }
+                handleReply(ref, payload)
             }
 
             "object_added" -> {
@@ -345,16 +371,89 @@ class BoardSocketClient @Inject constructor(
 
         joined = true
         reconnectAttempt.set(0)
-        _events.tryEmit(
-            BoardSocketEvent.Joined(
-                objects = response.objects,
-                role = response.role
-            )
-        )
+        joinResponseObjects = response.objects
         _events.tryEmit(
             BoardSocketEvent.ConnectionChanged(BoardConnectionState.CONNECTED)
         )
         startHeartbeat(generation.get())
+        requestSync()
+    }
+
+    private fun handleReply(
+        ref: String?,
+        payload: kotlinx.serialization.json.JsonObject
+    ) {
+        if (ref == null) return
+
+        when {
+            ref == joinRef -> handleJoinReply(payload)
+            ref == syncRef -> {
+                syncRef = null
+                handleSyncReply(payload)
+            }
+            else -> {
+                val operationId = pendingRequests.remove(ref) ?: return
+                val status = payload["status"]?.jsonPrimitive?.contentOrNull
+
+                _events.tryEmit(
+                    BoardSocketEvent.OperationAcknowledged(
+                        operationId = operationId,
+                        success = status == "ok"
+                    )
+                )
+            }
+        }
+    }
+
+    private fun handleSyncReply(payload: kotlinx.serialization.json.JsonObject) {
+        val status = payload["status"]?.jsonPrimitive?.contentOrNull
+
+        if (status != "ok") {
+            // Совместимость со старым сервером без события sync:
+            // используем состояние, пришедшее в join-ответе.
+            _events.tryEmit(
+                BoardSocketEvent.Synced(joinResponseObjects)
+            )
+            return
+        }
+
+        val responseJson = payload["response"]?.jsonObject ?: return
+        val response =
+            runCatching {
+                json.decodeFromJsonElement(
+                    BoardJoinResponse.serializer(),
+                    responseJson
+                )
+            }.getOrNull() ?: return
+
+        _events.tryEmit(
+            BoardSocketEvent.Synced(response.objects)
+        )
+    }
+
+    private fun requestSync() {
+        val currentSocket = socket ?: return
+        val currentJoinRef = joinRef ?: return
+        val currentTopic = topic() ?: return
+        val ref = nextRef()
+
+        syncRef = ref
+
+        val message =
+            buildJsonArray {
+                add(currentJoinRef)
+                add(ref)
+                add(currentTopic)
+                add("sync")
+                add(buildJsonObject { })
+            }
+
+        if (!currentSocket.send(message.toString())) {
+            syncRef = null
+            _events.tryEmit(
+                BoardSocketEvent.Synced(joinResponseObjects)
+            )
+        }
     }
 
     private fun startHeartbeat(currentGeneration: Int) {
@@ -389,6 +488,8 @@ class BoardSocketClient @Inject constructor(
         joined = false
         heartbeatJob?.cancel()
         socket = null
+        pendingRequests.clear()
+        syncRef = null
         _events.tryEmit(
             BoardSocketEvent.ConnectionChanged(BoardConnectionState.RECONNECTING)
         )
@@ -434,6 +535,9 @@ class BoardSocketClient @Inject constructor(
         generation.incrementAndGet()
         joined = false
         joinRef = null
+        syncRef = null
+        pendingRequests.clear()
+        joinResponseObjects = emptyList()
         socket?.close(1000, "closed")
         socket = null
     }

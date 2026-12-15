@@ -290,6 +290,10 @@ private fun BoardCard(
                 ) {
                     RoleBadge(role = board.role)
 
+                    if (board.isDirty) {
+                        DirtyBadge()
+                    }
+
                     Text(
                         text = formatUpdatedAt(board.serverUpdatedAt),
                         style = MaterialTheme.typography.labelSmall,
@@ -298,6 +302,21 @@ private fun BoardCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun DirtyBadge() {
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.errorContainer
+    ) {
+        Text(
+            text = "Не синхронизировано",
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onErrorContainer
+        )
     }
 }
 

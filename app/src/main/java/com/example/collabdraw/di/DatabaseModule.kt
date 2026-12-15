@@ -5,6 +5,7 @@ import androidx.room.Room
 import com.example.collabdraw.data.local.AppDatabase
 import com.example.collabdraw.data.local.CachedBoardDao
 import com.example.collabdraw.data.local.CachedBoardObjectDao
+import com.example.collabdraw.data.local.PendingOperationDao
 import com.example.collabdraw.data.local.SessionDao
 import dagger.Module
 import dagger.Provides
@@ -35,6 +36,10 @@ object DatabaseModule {
     @Provides
     fun provideCachedBoardObjectDao(database: AppDatabase): CachedBoardObjectDao =
         database.cachedBoardObjectDao()
+
+    @Provides
+    fun providePendingOperationDao(database: AppDatabase): PendingOperationDao =
+        database.pendingOperationDao()
 
     @Provides
     fun provideSessionDao(database: AppDatabase): SessionDao =
