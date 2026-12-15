@@ -19,10 +19,13 @@ import com.example.collabdraw.data.model.toPayload
 import com.example.collabdraw.data.model.toStroke
 import com.example.collabdraw.data.remote.CollabDrawApi
 import com.example.collabdraw.data.remote.dto.BoardDto
+import com.example.collabdraw.data.remote.dto.BoardMemberDto
 import com.example.collabdraw.data.remote.dto.BoardObjectDto
 import com.example.collabdraw.data.remote.dto.CreateBoardRequest
 import com.example.collabdraw.data.remote.dto.CreateInviteResponse
 import com.example.collabdraw.data.remote.dto.JoinBoardRequest
+import com.example.collabdraw.data.remote.dto.UpdateBoardRequest
+import com.example.collabdraw.data.remote.dto.UpdateMemberRoleRequest
 import com.example.collabdraw.data.remote.safeApiCall
 import java.time.Instant
 import java.util.UUID
@@ -158,6 +161,79 @@ class BoardRepository @Inject constructor(
             .substringAfterLast('/')
             .trim()
     }
+
+    suspend fun updateBoard(
+        boardId: String,
+        title: String,
+        description: String?
+    ): Result<CachedBoardEntity> =
+        safeApiCall {
+            sessionRepository.restore()
+
+            check(!sessionRepository.token().isNullOrBlank()) {
+                "Нет активной сессии"
+            }
+
+            val response =
+                api.updateBoard(
+                    boardId,
+                    UpdateBoardRequest(
+                        title = title.trim(),
+                        description = description?.trim() ?: ""
+                    )
+                )
+
+            val board = response.data.toEntity()
+            cachedBoardDao.upsert(board)
+            board
+        }
+
+    suspend fun deleteBoard(boardId: String): Result<Unit> =
+        safeApiCall {
+            sessionRepository.restore()
+
+            check(!sessionRepository.token().isNullOrBlank()) {
+                "Нет активной сессии"
+            }
+
+            api.deleteBoard(boardId)
+
+            database.withTransaction {
+                pendingOperationDao.clearForBoard(boardId)
+                cachedBoardObjectDao.deleteForBoard(boardId)
+                cachedBoardDao.delete(boardId)
+            }
+        }
+
+    suspend fun getMembers(boardId: String): Result<List<BoardMemberDto>> =
+        safeApiCall {
+            sessionRepository.restore()
+
+            check(!sessionRepository.token().isNullOrBlank()) {
+                "Нет активной сессии"
+            }
+
+            api.getBoardMembers(boardId).data
+        }
+
+    suspend fun updateMemberRole(
+        boardId: String,
+        userId: Long,
+        role: String
+    ): Result<BoardMemberDto> =
+        safeApiCall {
+            sessionRepository.restore()
+
+            check(!sessionRepository.token().isNullOrBlank()) {
+                "Нет активной сессии"
+            }
+
+            api.updateMemberRole(
+                boardId,
+                userId,
+                UpdateMemberRoleRequest(role)
+            ).data
+        }
 
     suspend fun getStrokes(boardId: String): List<Stroke> =
         cachedBoardObjectDao.getObjects(boardId)

@@ -323,9 +323,8 @@ private fun BoardCard(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     RoleBadge(role = board.role)
 
@@ -334,9 +333,11 @@ private fun BoardCard(
                     }
 
                     Text(
-                        text = formatUpdatedAt(board.serverUpdatedAt),
+                        text = "Создана: ${formatDate(board.createdAt)}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -409,7 +410,10 @@ private fun DirtyBadge() {
             text = "Не синхронизировано",
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onErrorContainer
+            color = MaterialTheme.colorScheme.onErrorContainer,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -597,9 +601,9 @@ private fun RoleBadge(role: String) {
 }
 
 private val boardDateFormatter: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("dd MMM, HH:mm", Locale.forLanguageTag("ru"))
+    DateTimeFormatter.ofPattern("dd MMM yyyy, HH:mm", Locale.forLanguageTag("ru"))
 
-private fun formatUpdatedAt(epochMillis: Long): String =
+private fun formatDate(epochMillis: Long): String =
     Instant.ofEpochMilli(epochMillis)
         .atZone(ZoneId.systemDefault())
         .format(boardDateFormatter)

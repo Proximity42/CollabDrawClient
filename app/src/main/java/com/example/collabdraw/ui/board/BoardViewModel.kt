@@ -9,6 +9,7 @@ import com.example.collabdraw.data.model.Stroke
 import com.example.collabdraw.data.remote.BoardConnectionState
 import com.example.collabdraw.data.remote.BoardSocketClient
 import com.example.collabdraw.data.remote.BoardSocketEvent
+import com.example.collabdraw.data.remote.dto.BoardMemberDto
 import com.example.collabdraw.data.repository.BoardRepository
 import com.example.collabdraw.ui.common.toUserMessage
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -22,6 +23,7 @@ data class BoardUiState(
     val isLoading: Boolean = true,
     val boardFound: Boolean = true,
     val title: String = "",
+    val description: String = "",
     val strokes: List<Stroke> = emptyList(),
     val error: String? = null,
     val connectionState: BoardConnectionState = BoardConnectionState.CONNECTING,
@@ -31,7 +33,17 @@ data class BoardUiState(
     val inviteLink: String? = null,
     val isInviteLoading: Boolean = false,
     val inviteError: String? = null,
-    val showInviteDialog: Boolean = false
+    val showInviteDialog: Boolean = false,
+    val isUpdatingBoard: Boolean = false,
+    val boardEditError: String? = null,
+    val boardEditSaved: Boolean = false,
+    val isDeletingBoard: Boolean = false,
+    val boardDeleteError: String? = null,
+    val boardDeleted: Boolean = false,
+    val members: List<BoardMemberDto> = emptyList(),
+    val isMembersLoading: Boolean = false,
+    val membersError: String? = null,
+    val memberUpdatingId: Long? = null
 ) {
     val canEdit: Boolean
         get() = role != BoardRole.VIEWER
@@ -95,6 +107,7 @@ class BoardViewModel @Inject constructor(
             it.copy(
                 isLoading = false,
                 title = board.title,
+                description = board.description.orEmpty(),
                 strokes = strokes,
                 role = board.role,
                 inviteCode = board.inviteCode,
@@ -198,6 +211,167 @@ class BoardViewModel @Inject constructor(
                 showInviteDialog = false,
                 inviteError = null
             )
+        }
+    }
+
+    fun updateBoard(title: String, description: String) {
+        if (!_uiState.value.isOwner || _uiState.value.isUpdatingBoard) return
+
+        if (title.isBlank()) {
+            _uiState.update {
+                it.copy(boardEditError = "Введите название доски")
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isUpdatingBoard = true,
+                    boardEditError = null
+                )
+            }
+
+            boardRepository.updateBoard(boardId, title, description)
+                .fold(
+                    onSuccess = { board ->
+                        _uiState.update {
+                            it.copy(
+                                isUpdatingBoard = false,
+                                title = board.title,
+                                description = board.description.orEmpty(),
+                                inviteCode = board.inviteCode,
+                                inviteLink =
+                                    board.inviteCode?.let {
+                                        "collabdraw://invite/$it"
+                                    },
+                                boardEditSaved = true
+                            )
+                        }
+                    },
+                    onFailure = { error ->
+                        _uiState.update {
+                            it.copy(
+                                isUpdatingBoard = false,
+                                boardEditError = error.toUserMessage()
+                            )
+                        }
+                    }
+                )
+        }
+    }
+
+    fun consumeBoardEditSaved() {
+        _uiState.update { it.copy(boardEditSaved = false) }
+    }
+
+    fun deleteBoard() {
+        if (!_uiState.value.isOwner || _uiState.value.isDeletingBoard) return
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isDeletingBoard = true,
+                    boardDeleteError = null
+                )
+            }
+
+            boardRepository.deleteBoard(boardId)
+                .fold(
+                    onSuccess = {
+                        _uiState.update {
+                            it.copy(
+                                isDeletingBoard = false,
+                                boardDeleted = true
+                            )
+                        }
+                    },
+                    onFailure = { error ->
+                        _uiState.update {
+                            it.copy(
+                                isDeletingBoard = false,
+                                boardDeleteError = error.toUserMessage()
+                            )
+                        }
+                    }
+                )
+        }
+    }
+
+    fun clearBoardDeleteError() {
+        _uiState.update { it.copy(boardDeleteError = null) }
+    }
+
+    fun loadMembers() {
+        if (_uiState.value.isMembersLoading) return
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isMembersLoading = true,
+                    membersError = null
+                )
+            }
+
+            boardRepository.getMembers(boardId)
+                .fold(
+                    onSuccess = { members ->
+                        _uiState.update {
+                            it.copy(
+                                isMembersLoading = false,
+                                members = members
+                            )
+                        }
+                    },
+                    onFailure = { error ->
+                        _uiState.update {
+                            it.copy(
+                                isMembersLoading = false,
+                                membersError = error.toUserMessage()
+                            )
+                        }
+                    }
+                )
+        }
+    }
+
+    fun updateMemberRole(userId: Long, role: String) {
+        if (!_uiState.value.isOwner || _uiState.value.memberUpdatingId != null) return
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    memberUpdatingId = userId,
+                    membersError = null
+                )
+            }
+
+            boardRepository.updateMemberRole(boardId, userId, role)
+                .fold(
+                    onSuccess = { updated ->
+                        _uiState.update { state ->
+                            state.copy(
+                                memberUpdatingId = null,
+                                members =
+                                    state.members.map { member ->
+                                        if (member.userId == updated.userId) {
+                                            updated
+                                        } else {
+                                            member
+                                        }
+                                    }
+                            )
+                        }
+                    },
+                    onFailure = { error ->
+                        _uiState.update {
+                            it.copy(
+                                memberUpdatingId = null,
+                                membersError = error.toUserMessage()
+                            )
+                        }
+                    }
+                )
         }
     }
 

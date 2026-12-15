@@ -10,6 +10,7 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,20 +20,29 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
@@ -64,6 +74,7 @@ import com.example.collabdraw.data.local.BoardRole
 import com.example.collabdraw.data.model.Stroke
 import com.example.collabdraw.data.model.StrokePoint
 import com.example.collabdraw.data.remote.BoardConnectionState
+import com.example.collabdraw.data.remote.dto.BoardMemberDto
 import com.example.collabdraw.ui.drawing.drawStroke
 import java.util.UUID
 import kotlin.math.roundToInt
@@ -97,11 +108,30 @@ fun BoardScreen(
     var brushWidth by rememberSaveable { mutableStateOf(8f) }
     var tool by rememberSaveable { mutableStateOf(DrawingTool.BRUSH) }
     var showClearDialog by rememberSaveable { mutableStateOf(false) }
+    var menuExpanded by remember { mutableStateOf(false) }
+    var showEditDialog by rememberSaveable { mutableStateOf(false) }
+    var showMembersDialog by rememberSaveable { mutableStateOf(false) }
+    var showDeleteBoardDialog by rememberSaveable { mutableStateOf(false) }
+    var editTitle by rememberSaveable { mutableStateOf("") }
+    var editDescription by rememberSaveable { mutableStateOf("") }
 
     LaunchedEffect(state.error) {
         state.error?.let { message ->
             snackbarHostState.showSnackbar(message)
             viewModel.dismissError()
+        }
+    }
+
+    LaunchedEffect(state.boardEditSaved) {
+        if (state.boardEditSaved) {
+            showEditDialog = false
+            viewModel.consumeBoardEditSaved()
+        }
+    }
+
+    LaunchedEffect(state.boardDeleted) {
+        if (state.boardDeleted) {
+            onBack()
         }
     }
 
@@ -144,6 +174,61 @@ fun BoardScreen(
                             imageVector = Icons.Default.Delete,
                             contentDescription = "Очистить доску"
                         )
+                    }
+
+                    if (state.isOwner) {
+                        Box {
+                            IconButton(onClick = { menuExpanded = true }) {
+                                Icon(
+                                    imageVector = Icons.Default.MoreVert,
+                                    contentDescription = "Меню доски"
+                                )
+                            }
+
+                            DropdownMenu(
+                                expanded = menuExpanded,
+                                onDismissRequest = { menuExpanded = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Редактировать") },
+                                    onClick = {
+                                        editTitle = state.title
+                                        editDescription = state.description
+                                        menuExpanded = false
+                                        showEditDialog = true
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.Edit, contentDescription = null)
+                                    }
+                                )
+
+                                DropdownMenuItem(
+                                    text = { Text("Участники") },
+                                    onClick = {
+                                        menuExpanded = false
+                                        showMembersDialog = true
+                                        viewModel.loadMembers()
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.Group, contentDescription = null)
+                                    }
+                                )
+
+                                DropdownMenuItem(
+                                    text = { Text("Удалить доску") },
+                                    onClick = {
+                                        menuExpanded = false
+                                        showDeleteBoardDialog = true
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Default.DeleteForever,
+                                            contentDescription = null
+                                        )
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
             )
@@ -246,6 +331,51 @@ fun BoardScreen(
         InviteDialog(
             state = state,
             onDismiss = viewModel::dismissInvite
+        )
+    }
+
+    if (showEditDialog) {
+        EditBoardDialog(
+            initialTitle = editTitle,
+            initialDescription = editDescription,
+            isLoading = state.isUpdatingBoard,
+            error = state.boardEditError,
+            onDismiss = {
+                if (!state.isUpdatingBoard) {
+                    showEditDialog = false
+                }
+            },
+            onSave = { title, description ->
+                viewModel.updateBoard(title, description)
+            }
+        )
+    }
+
+    if (showMembersDialog) {
+        MembersDialog(
+            members = state.members,
+            isLoading = state.isMembersLoading,
+            error = state.membersError,
+            updatingUserId = state.memberUpdatingId,
+            isOwner = state.isOwner,
+            onRoleChange = { userId, role ->
+                viewModel.updateMemberRole(userId, role)
+            },
+            onDismiss = { showMembersDialog = false }
+        )
+    }
+
+    if (showDeleteBoardDialog) {
+        DeleteBoardDialog(
+            isLoading = state.isDeletingBoard,
+            error = state.boardDeleteError,
+            onDismiss = {
+                if (!state.isDeletingBoard) {
+                    viewModel.clearBoardDeleteError()
+                    showDeleteBoardDialog = false
+                }
+            },
+            onConfirm = viewModel::deleteBoard
         )
     }
 }
@@ -645,3 +775,267 @@ private fun shareInvite(context: Context, text: String) {
 
     context.startActivity(Intent.createChooser(intent, "Пригласить на доску"))
 }
+
+@Composable
+private fun EditBoardDialog(
+    initialTitle: String,
+    initialDescription: String,
+    isLoading: Boolean,
+    error: String?,
+    onDismiss: () -> Unit,
+    onSave: (String, String) -> Unit
+) {
+    var title by rememberSaveable { mutableStateOf(initialTitle) }
+    var description by rememberSaveable { mutableStateOf(initialDescription) }
+
+    AlertDialog(
+        onDismissRequest = {
+            if (!isLoading) onDismiss()
+        },
+        title = { Text("Редактировать доску") },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Название") },
+                    singleLine = true,
+                    enabled = !isLoading
+                )
+
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Описание") },
+                    minLines = 2,
+                    maxLines = 5,
+                    enabled = !isLoading
+                )
+
+                error?.let { message ->
+                    Text(
+                        text = message,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onSave(title, description) },
+                enabled = title.isNotBlank() && !isLoading
+            ) {
+                if (isLoading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp
+                    )
+                } else {
+                    Text("Сохранить")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                enabled = !isLoading
+            ) {
+                Text("Отмена")
+            }
+        }
+    )
+}
+
+@Composable
+private fun MembersDialog(
+    members: List<BoardMemberDto>,
+    isLoading: Boolean,
+    error: String?,
+    updatingUserId: Long?,
+    isOwner: Boolean,
+    onRoleChange: (Long, String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Участники") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (isLoading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(28.dp),
+                        strokeWidth = 2.dp
+                    )
+                }
+
+                error?.let { message ->
+                    Text(
+                        text = message,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+
+                members.forEach { member ->
+                    MemberRow(
+                        member = member,
+                        isOwner = isOwner,
+                        isUpdating = updatingUserId == member.userId,
+                        anyUpdating = updatingUserId != null,
+                        onRoleChange = onRoleChange
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Закрыть")
+            }
+        }
+    )
+}
+
+@Composable
+private fun MemberRow(
+    member: BoardMemberDto,
+    isOwner: Boolean,
+    isUpdating: Boolean,
+    anyUpdating: Boolean,
+    onRoleChange: (Long, String) -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text =
+                member.displayName?.takeIf { it.isNotBlank() }
+                    ?: member.email
+                    ?: "Пользователь",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+
+        member.email?.let { email ->
+            Text(
+                text = email,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = roleLabel(member.role),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary
+            )
+
+            if (isOwner && member.role != BoardRole.OWNER) {
+                Spacer(modifier = Modifier.weight(1f))
+
+                TextButton(
+                    onClick = {
+                        val nextRole =
+                            if (member.role == BoardRole.EDITOR) {
+                                BoardRole.VIEWER
+                            } else {
+                                BoardRole.EDITOR
+                            }
+                        onRoleChange(member.userId, nextRole)
+                    },
+                    enabled = !anyUpdating || isUpdating
+                ) {
+                    if (isUpdating) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Text(
+                            if (member.role == BoardRole.EDITOR) {
+                                "Сделать зрителем"
+                            } else {
+                                "Сделать редактором"
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeleteBoardDialog(
+    isLoading: Boolean,
+    error: String?,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = {
+            if (!isLoading) onDismiss()
+        },
+        title = { Text("Удалить доску?") },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Доска, все рисунки и участники будут удалены без возможности восстановления.")
+
+                error?.let { message ->
+                    Text(
+                        text = message,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onConfirm,
+                enabled = !isLoading
+            ) {
+                if (isLoading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp
+                    )
+                } else {
+                    Text("Удалить")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                enabled = !isLoading
+            ) {
+                Text("Отмена")
+            }
+        }
+    )
+}
+
+private fun roleLabel(role: String): String =
+    when (role) {
+        BoardRole.OWNER -> "Владелец"
+        BoardRole.EDITOR -> "Редактор"
+        else -> "Зритель"
+    }
