@@ -21,6 +21,8 @@ import com.example.collabdraw.data.remote.CollabDrawApi
 import com.example.collabdraw.data.remote.dto.BoardDto
 import com.example.collabdraw.data.remote.dto.BoardObjectDto
 import com.example.collabdraw.data.remote.dto.CreateBoardRequest
+import com.example.collabdraw.data.remote.dto.CreateInviteResponse
+import com.example.collabdraw.data.remote.dto.JoinBoardRequest
 import com.example.collabdraw.data.remote.safeApiCall
 import java.time.Instant
 import java.util.UUID
@@ -46,6 +48,9 @@ class BoardRepository @Inject constructor(
 ) {
     fun observeBoards(): Flow<List<CachedBoardEntity>> =
         cachedBoardDao.observeBoards()
+
+    fun observePendingCount(boardId: String): Flow<Int> =
+        pendingOperationDao.observeUnsyncedCount(boardId)
 
     suspend fun refreshBoards(): Result<Unit> =
         safeApiCall {
@@ -107,6 +112,52 @@ class BoardRepository @Inject constructor(
 
     suspend fun getBoard(boardId: String): CachedBoardEntity? =
         cachedBoardDao.getBoard(boardId)
+
+    suspend fun createInvite(boardId: String): Result<CreateInviteResponse> =
+        safeApiCall {
+            sessionRepository.restore()
+
+            check(!sessionRepository.token().isNullOrBlank()) {
+                "Нет активной сессии"
+            }
+
+            val response = api.createInvite(boardId)
+            val board = cachedBoardDao.getBoard(boardId)
+
+            if (board != null) {
+                cachedBoardDao.upsert(
+                    board.copy(inviteCode = response.inviteCode)
+                )
+            }
+
+            response
+        }
+
+    suspend fun joinBoard(inviteInput: String): Result<CachedBoardEntity> =
+        safeApiCall {
+            sessionRepository.restore()
+
+            check(!sessionRepository.token().isNullOrBlank()) {
+                "Нет активной сессии"
+            }
+
+            val inviteCode = extractInviteCode(inviteInput)
+            check(inviteCode.isNotBlank()) { "Введите код приглашения" }
+
+            val response = api.joinBoard(JoinBoardRequest(inviteCode))
+            val board = response.data.toEntity()
+            cachedBoardDao.upsert(board)
+            board
+        }
+
+    fun extractInviteCode(input: String): String {
+        val withoutQuery = input.trim().substringBefore("?").substringBefore("#")
+
+        return withoutQuery
+            .trimEnd('/')
+            .substringAfterLast('/')
+            .trim()
+    }
 
     suspend fun getStrokes(boardId: String): List<Stroke> =
         cachedBoardObjectDao.getObjects(boardId)

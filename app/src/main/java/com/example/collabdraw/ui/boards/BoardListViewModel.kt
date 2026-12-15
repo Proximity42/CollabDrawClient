@@ -3,6 +3,7 @@ package com.example.collabdraw.ui.boards
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.collabdraw.data.local.CachedBoardEntity
+import com.example.collabdraw.data.model.Stroke
 import com.example.collabdraw.data.repository.AuthRepository
 import com.example.collabdraw.data.repository.BoardRepository
 import com.example.collabdraw.data.repository.SessionRepository
@@ -15,6 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import retrofit2.HttpException
 
 data class BoardListUiState(
     val boards: List<CachedBoardEntity> = emptyList(),
@@ -22,7 +24,11 @@ data class BoardListUiState(
     val error: String? = null,
     val isCreatingBoard: Boolean = false,
     val createError: String? = null,
-    val createdBoardId: String? = null
+    val createdBoardId: String? = null,
+    val isJoining: Boolean = false,
+    val joinError: String? = null,
+    val joinedBoardId: String? = null,
+    val previews: Map<String, List<Stroke>> = emptyMap()
 )
 
 @HiltViewModel
@@ -36,12 +42,14 @@ class BoardListViewModel @Inject constructor(
     val uiState = _uiState.asStateFlow()
 
     private var refreshJob: Job? = null
+    private var previewJob: Job? = null
 
     init {
         viewModelScope.launch {
             sessionRepository.restore()
             boardRepository.observeBoards().collect { boards ->
                 _uiState.update { it.copy(boards = boards) }
+                refreshPreviews()
             }
         }
 
@@ -80,6 +88,23 @@ class BoardListViewModel @Inject constructor(
 
     fun dismissError() {
         _uiState.update { it.copy(error = null) }
+    }
+
+    fun refreshPreviews() {
+        previewJob?.cancel()
+
+        val boards = _uiState.value.boards
+
+        previewJob =
+            viewModelScope.launch {
+                val previews = mutableMapOf<String, List<Stroke>>()
+
+                boards.forEach { board ->
+                    previews[board.boardId] = boardRepository.getStrokes(board.boardId)
+                }
+
+                _uiState.update { it.copy(previews = previews) }
+            }
     }
 
     fun createBoard(
@@ -129,6 +154,58 @@ class BoardListViewModel @Inject constructor(
 
     fun clearCreateError() {
         _uiState.update { it.copy(createError = null) }
+    }
+
+    fun joinBoard(inviteInput: String) {
+        if (_uiState.value.isJoining) return
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isJoining = true,
+                    joinError = null
+                )
+            }
+
+            boardRepository.joinBoard(inviteInput)
+                .fold(
+                    onSuccess = { board ->
+                        _uiState.update {
+                            it.copy(
+                                isJoining = false,
+                                joinedBoardId = board.boardId
+                            )
+                        }
+                    },
+                    onFailure = { error ->
+                        if (error.isUnauthorized()) {
+                            authRepository.logout()
+                        } else {
+                            val message =
+                                if (error is HttpException && error.code() == 404) {
+                                    "Приглашение не найдено"
+                                } else {
+                                    error.toUserMessage()
+                                }
+
+                            _uiState.update {
+                                it.copy(
+                                    isJoining = false,
+                                    joinError = message
+                                )
+                            }
+                        }
+                    }
+                )
+        }
+    }
+
+    fun consumeJoinedBoard() {
+        _uiState.update { it.copy(joinedBoardId = null) }
+    }
+
+    fun clearJoinError() {
+        _uiState.update { it.copy(joinError = null) }
     }
 
     fun logout() {

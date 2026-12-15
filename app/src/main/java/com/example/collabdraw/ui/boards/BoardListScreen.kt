@@ -1,5 +1,7 @@
 package com.example.collabdraw.ui.boards
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ExitToApp
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material3.AlertDialog
@@ -49,6 +52,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -56,6 +63,8 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.collabdraw.data.local.BoardRole
 import com.example.collabdraw.data.local.CachedBoardEntity
+import com.example.collabdraw.data.model.Stroke
+import com.example.collabdraw.ui.drawing.drawStroke
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -70,6 +79,11 @@ fun BoardListScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var showCreateDialog by rememberSaveable { mutableStateOf(false) }
+    var showJoinDialog by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshPreviews()
+    }
 
     LaunchedEffect(state.error) {
         state.error?.let { message ->
@@ -86,11 +100,31 @@ fun BoardListScreen(
         }
     }
 
+    LaunchedEffect(state.joinedBoardId) {
+        state.joinedBoardId?.let { boardId ->
+            showJoinDialog = false
+            viewModel.consumeJoinedBoard()
+            onOpenBoard(boardId)
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("Мои доски") },
                 actions = {
+                    IconButton(
+                        onClick = {
+                            viewModel.clearJoinError()
+                            showJoinDialog = true
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.GroupAdd,
+                            contentDescription = "Присоединиться по коду"
+                        )
+                    }
+
                     IconButton(
                         onClick = viewModel::refresh,
                         enabled = !state.isLoading
@@ -155,6 +189,7 @@ fun BoardListScreen(
                         ) { board ->
                             BoardCard(
                                 board = board,
+                                strokes = state.previews[board.boardId].orEmpty(),
                                 onClick = { onOpenBoard(board.boardId) }
                             )
                         }
@@ -175,6 +210,18 @@ fun BoardListScreen(
             onCreate = { title, description, visibility ->
                 viewModel.createBoard(title, description, visibility)
             }
+        )
+    }
+
+    if (showJoinDialog) {
+        JoinBoardDialog(
+            isLoading = state.isJoining,
+            error = state.joinError,
+            onDismiss = {
+                viewModel.clearJoinError()
+                showJoinDialog = false
+            },
+            onJoin = viewModel::joinBoard
         )
     }
 }
@@ -232,6 +279,7 @@ private fun EmptyState(onRetry: () -> Unit) {
 @Composable
 private fun BoardCard(
     board: CachedBoardEntity,
+    strokes: List<Stroke>,
     onClick: () -> Unit
 ) {
     Card(
@@ -245,19 +293,10 @@ private fun BoardCard(
             modifier = Modifier.padding(16.dp),
             verticalAlignment = Alignment.Top
         ) {
-            Surface(
-                modifier = Modifier.size(48.dp),
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.primaryContainer
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Outlined.Dashboard,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                }
-            }
+            BoardPreview(
+                strokes = strokes,
+                modifier = Modifier.size(width = 96.dp, height = 72.dp)
+            )
 
             Spacer(modifier = Modifier.width(12.dp))
 
@@ -299,6 +338,61 @@ private fun BoardCard(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BoardPreview(
+    strokes: List<Stroke>,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color.White),
+        contentAlignment = Alignment.Center
+    ) {
+        if (strokes.isEmpty()) {
+            Icon(
+                imageVector = Icons.Outlined.Dashboard,
+                contentDescription = null,
+                tint = Color(0xFF6750A4)
+            )
+        } else {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(6.dp)
+            ) {
+                val points = strokes.flatMap { it.points }
+                if (points.isEmpty()) return@Canvas
+
+                val minX = points.minOf { it.x }
+                val maxX = points.maxOf { it.x }
+                val minY = points.minOf { it.y }
+                val maxY = points.maxOf { it.y }
+                val contentWidth = (maxX - minX).coerceAtLeast(1f)
+                val contentHeight = (maxY - minY).coerceAtLeast(1f)
+                val scale =
+                    minOf(
+                        size.width / contentWidth,
+                        size.height / contentHeight
+                    )
+                val offsetX =
+                    (size.width - contentWidth * scale) / 2f - minX * scale
+                val offsetY =
+                    (size.height - contentHeight * scale) / 2f - minY * scale
+
+                withTransform({
+                    translate(left = offsetX, top = offsetY)
+                    scale(scaleX = scale, scaleY = scale, pivot = Offset.Zero)
+                }) {
+                    strokes.forEach { stroke ->
+                        drawStroke(stroke)
+                    }
                 }
             }
         }
@@ -403,6 +497,69 @@ private fun CreateBoardDialog(
                     )
                 } else {
                     Text("Создать")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                enabled = !isLoading
+            ) {
+                Text("Отмена")
+            }
+        }
+    )
+}
+
+@Composable
+private fun JoinBoardDialog(
+    isLoading: Boolean,
+    error: String?,
+    onDismiss: () -> Unit,
+    onJoin: (String) -> Unit
+) {
+    var inviteInput by rememberSaveable { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = {
+            if (!isLoading) onDismiss()
+        },
+        title = { Text("Присоединиться к доске") },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                OutlinedTextField(
+                    value = inviteInput,
+                    onValueChange = { inviteInput = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Код или ссылка") },
+                    placeholder = { Text("Например, collabdraw://invite/AbC123") },
+                    enabled = !isLoading,
+                    singleLine = true
+                )
+
+                error?.let { message ->
+                    Text(
+                        text = message,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onJoin(inviteInput) },
+                enabled = inviteInput.isNotBlank() && !isLoading
+            ) {
+                if (isLoading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp
+                    )
+                } else {
+                    Text("Войти")
                 }
             }
         },

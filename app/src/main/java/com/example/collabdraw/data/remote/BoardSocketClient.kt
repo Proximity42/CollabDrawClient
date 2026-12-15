@@ -51,7 +51,8 @@ enum class BoardConnectionState {
 
 sealed interface BoardSocketEvent {
     data class Synced(
-        val objects: List<BoardObjectDto>
+        val objects: List<BoardObjectDto>,
+        val role: String?
     ) : BoardSocketEvent
 
     data class ObjectAdded(
@@ -108,6 +109,9 @@ class BoardSocketClient @Inject constructor(
 
     @Volatile
     private var joinResponseObjects: List<BoardObjectDto> = emptyList()
+
+    @Volatile
+    private var joinResponseRole: String? = null
 
     @Volatile
     private var closedByUser: Boolean = false
@@ -372,6 +376,7 @@ class BoardSocketClient @Inject constructor(
         joined = true
         reconnectAttempt.set(0)
         joinResponseObjects = response.objects
+        joinResponseRole = response.role
         _events.tryEmit(
             BoardSocketEvent.ConnectionChanged(BoardConnectionState.CONNECTED)
         )
@@ -412,7 +417,10 @@ class BoardSocketClient @Inject constructor(
             // Совместимость со старым сервером без события sync:
             // используем состояние, пришедшее в join-ответе.
             _events.tryEmit(
-                BoardSocketEvent.Synced(joinResponseObjects)
+                BoardSocketEvent.Synced(
+                    joinResponseObjects,
+                    joinResponseRole
+                )
             )
             return
         }
@@ -427,7 +435,10 @@ class BoardSocketClient @Inject constructor(
             }.getOrNull() ?: return
 
         _events.tryEmit(
-            BoardSocketEvent.Synced(response.objects)
+            BoardSocketEvent.Synced(
+                response.objects,
+                response.role ?: joinResponseRole
+            )
         )
     }
 
@@ -451,7 +462,10 @@ class BoardSocketClient @Inject constructor(
         if (!currentSocket.send(message.toString())) {
             syncRef = null
             _events.tryEmit(
-                BoardSocketEvent.Synced(joinResponseObjects)
+                BoardSocketEvent.Synced(
+                    joinResponseObjects,
+                    joinResponseRole
+                )
             )
         }
     }
@@ -538,6 +552,7 @@ class BoardSocketClient @Inject constructor(
         syncRef = null
         pendingRequests.clear()
         joinResponseObjects = emptyList()
+        joinResponseRole = null
         socket?.close(1000, "closed")
         socket = null
     }

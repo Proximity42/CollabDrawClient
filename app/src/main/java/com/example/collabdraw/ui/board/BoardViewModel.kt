@@ -3,6 +3,7 @@ package com.example.collabdraw.ui.board
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.collabdraw.data.local.BoardRole
 import com.example.collabdraw.data.local.OperationType
 import com.example.collabdraw.data.model.Stroke
 import com.example.collabdraw.data.remote.BoardConnectionState
@@ -23,8 +24,21 @@ data class BoardUiState(
     val title: String = "",
     val strokes: List<Stroke> = emptyList(),
     val error: String? = null,
-    val connectionState: BoardConnectionState = BoardConnectionState.CONNECTING
-)
+    val connectionState: BoardConnectionState = BoardConnectionState.CONNECTING,
+    val role: String? = null,
+    val pendingCount: Int = 0,
+    val inviteCode: String? = null,
+    val inviteLink: String? = null,
+    val isInviteLoading: Boolean = false,
+    val inviteError: String? = null,
+    val showInviteDialog: Boolean = false
+) {
+    val canEdit: Boolean
+        get() = role != BoardRole.VIEWER
+
+    val isOwner: Boolean
+        get() = role == BoardRole.OWNER
+}
 
 @HiltViewModel
 class BoardViewModel @Inject constructor(
@@ -43,6 +57,12 @@ class BoardViewModel @Inject constructor(
             launch {
                 socketClient.events.collect { event ->
                     handleSocketEvent(event)
+                }
+            }
+
+            launch {
+                boardRepository.observePendingCount(boardId).collect { count ->
+                    _uiState.update { it.copy(pendingCount = count) }
                 }
             }
 
@@ -75,7 +95,10 @@ class BoardViewModel @Inject constructor(
             it.copy(
                 isLoading = false,
                 title = board.title,
-                strokes = strokes
+                strokes = strokes,
+                role = board.role,
+                inviteCode = board.inviteCode,
+                inviteLink = board.inviteCode?.let { "collabdraw://invite/$it" }
             )
         }
 
@@ -83,6 +106,8 @@ class BoardViewModel @Inject constructor(
     }
 
     fun addStroke(stroke: Stroke) {
+        if (!_uiState.value.canEdit) return
+
         val zIndex =
             (_uiState.value.strokes.maxOfOrNull { it.zIndex } ?: -1) + 1
         val strokeWithIndex = stroke.copy(zIndex = zIndex)
@@ -108,6 +133,8 @@ class BoardViewModel @Inject constructor(
     }
 
     fun clearBoard() {
+        if (!_uiState.value.canEdit) return
+
         _uiState.update { it.copy(strokes = emptyList()) }
 
         viewModelScope.launch {
@@ -127,6 +154,53 @@ class BoardViewModel @Inject constructor(
         _uiState.update { it.copy(error = null) }
     }
 
+    fun openInvite() {
+        if (!_uiState.value.isOwner) return
+
+        _uiState.update {
+            it.copy(
+                showInviteDialog = true,
+                inviteError = null
+            )
+        }
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isInviteLoading = true) }
+
+            boardRepository.createInvite(boardId)
+                .fold(
+                    onSuccess = { invite ->
+                        _uiState.update {
+                            it.copy(
+                                isInviteLoading = false,
+                                inviteCode = invite.inviteCode,
+                                inviteLink =
+                                    invite.inviteLink
+                                        ?: "collabdraw://invite/${invite.inviteCode}"
+                            )
+                        }
+                    },
+                    onFailure = { error ->
+                        _uiState.update {
+                            it.copy(
+                                isInviteLoading = false,
+                                inviteError = error.toUserMessage()
+                            )
+                        }
+                    }
+                )
+        }
+    }
+
+    fun dismissInvite() {
+        _uiState.update {
+            it.copy(
+                showInviteDialog = false,
+                inviteError = null
+            )
+        }
+    }
+
     private suspend fun handleSocketEvent(event: BoardSocketEvent) {
         when (event) {
             is BoardSocketEvent.Synced -> {
@@ -134,7 +208,10 @@ class BoardViewModel @Inject constructor(
                     boardRepository.reconcileForSync(boardId, event.objects)
 
                 _uiState.update {
-                    it.copy(strokes = syncPlan.strokes)
+                    it.copy(
+                        strokes = syncPlan.strokes,
+                        role = event.role ?: it.role
+                    )
                 }
 
                 syncPlan.operations.forEach { operation ->
