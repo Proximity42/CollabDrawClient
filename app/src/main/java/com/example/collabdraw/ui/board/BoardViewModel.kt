@@ -11,6 +11,7 @@ import com.example.collabdraw.data.remote.BoardSocketClient
 import com.example.collabdraw.data.remote.BoardSocketEvent
 import com.example.collabdraw.data.remote.dto.BoardMemberDto
 import com.example.collabdraw.data.repository.BoardRepository
+import com.example.collabdraw.data.repository.SessionRepository
 import com.example.collabdraw.ui.common.toUserMessage
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
@@ -56,7 +57,8 @@ data class BoardUiState(
 class BoardViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     private val boardRepository: BoardRepository,
-    private val socketClient: BoardSocketClient
+    private val socketClient: BoardSocketClient,
+    private val sessionRepository: SessionRepository
 ) : ViewModel() {
 
     private val boardId: String = savedStateHandle.get<String>("boardId").orEmpty()
@@ -64,8 +66,12 @@ class BoardViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(BoardUiState())
     val uiState = _uiState.asStateFlow()
 
+    private var forbiddenRecoveryInProgress = false
+
     init {
         viewModelScope.launch {
+            sessionRepository.restore()
+
             launch {
                 socketClient.events.collect { event ->
                     handleSocketEvent(event)
@@ -355,7 +361,7 @@ class BoardViewModel @Inject constructor(
                                 members =
                                     state.members.map { member ->
                                         if (member.userId == updated.userId) {
-                                            updated
+                                            member.copy(role = updated.role)
                                         } else {
                                             member
                                         }
@@ -378,31 +384,72 @@ class BoardViewModel @Inject constructor(
     private suspend fun handleSocketEvent(event: BoardSocketEvent) {
         when (event) {
             is BoardSocketEvent.Synced -> {
-                val syncPlan =
-                    boardRepository.reconcileForSync(boardId, event.objects)
+                forbiddenRecoveryInProgress = false
+                val role = event.role ?: _uiState.value.role
 
-                _uiState.update {
-                    it.copy(
-                        strokes = syncPlan.strokes,
-                        role = event.role ?: it.role
-                    )
-                }
+                if (role == BoardRole.VIEWER) {
+                    val hadPending = _uiState.value.pendingCount > 0
+                    val result =
+                        boardRepository.replaceWithServerState(
+                            boardId,
+                            event.objects
+                        )
 
-                syncPlan.operations.forEach { operation ->
-                    when (operation.opType) {
-                        OperationType.CLEAR_BOARD -> {
-                            socketClient.sendClear(operation.operationId)
-                        }
-
-                        OperationType.ADD_OBJECT -> {
-                            boardRepository.strokeForOperation(operation)?.let { stroke ->
-                                socketClient.sendStroke(
-                                    stroke,
-                                    operation.operationId
+                    result.fold(
+                        onSuccess = { strokes ->
+                            _uiState.update {
+                                it.copy(
+                                    strokes = strokes,
+                                    role = role,
+                                    error =
+                                        if (hadPending) {
+                                            "Роль изменена: загружена актуальная версия доски"
+                                        } else {
+                                            it.error
+                                        }
+                                )
+                            }
+                        },
+                        onFailure = { error ->
+                            _uiState.update {
+                                it.copy(
+                                    role = role,
+                                    error = error.toUserMessage()
                                 )
                             }
                         }
+                    )
+                } else {
+                    val syncPlan =
+                        boardRepository.reconcileForSync(boardId, event.objects)
+
+                    _uiState.update {
+                        it.copy(
+                            strokes = syncPlan.strokes,
+                            role = role
+                        )
                     }
+
+                    syncPlan.operations.forEach { operation ->
+                        when (operation.opType) {
+                            OperationType.CLEAR_BOARD -> {
+                                socketClient.sendClear(operation.operationId)
+                            }
+
+                            OperationType.ADD_OBJECT -> {
+                                boardRepository.strokeForOperation(operation)?.let { stroke ->
+                                    socketClient.sendStroke(
+                                        stroke,
+                                        operation.operationId
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (role != null) {
+                    boardRepository.updateCachedBoardRole(boardId, role)
                 }
             }
 
@@ -421,6 +468,73 @@ class BoardViewModel @Inject constructor(
                         strokes =
                             (state.strokes.filterNot { it.id == stroke.id } + stroke)
                                 .sortedWith(compareBy({ it.zIndex }, { it.id }))
+                    )
+                }
+            }
+
+            is BoardSocketEvent.BoardUpdated -> {
+                _uiState.update {
+                    it.copy(
+                        title = event.title,
+                        description = event.description.orEmpty()
+                    )
+                }
+
+                boardRepository.updateCachedBoardMetadata(
+                    boardId,
+                    event.title,
+                    event.description
+                )
+            }
+
+            is BoardSocketEvent.RoleUpdated -> {
+                val currentUserId = sessionRepository.currentSession()?.userId
+
+                if (currentUserId != null && event.userId == currentUserId) {
+                    _uiState.update { it.copy(role = event.role) }
+                    boardRepository.updateCachedBoardRole(boardId, event.role)
+                } else {
+                    _uiState.update { state ->
+                        state.copy(
+                            members =
+                                state.members.map { member ->
+                                    if (member.userId == event.userId) {
+                                        member.copy(role = event.role)
+                                    } else {
+                                        member
+                                    }
+                                }
+                        )
+                    }
+                }
+            }
+
+            is BoardSocketEvent.MemberJoined -> {
+                _uiState.update { state ->
+                    val newMember =
+                        BoardMemberDto(
+                            userId = event.userId,
+                            role = event.role,
+                            displayName = event.displayName,
+                            email = event.email
+                        )
+
+                    val exists =
+                        state.members.any { it.userId == event.userId }
+
+                    state.copy(
+                        members =
+                            if (exists) {
+                                state.members.map { member ->
+                                    if (member.userId == event.userId) {
+                                        newMember
+                                    } else {
+                                        member
+                                    }
+                                }
+                            } else {
+                                state.members + newMember
+                            }
                     )
                 }
             }
@@ -448,6 +562,10 @@ class BoardViewModel @Inject constructor(
             is BoardSocketEvent.OperationAcknowledged -> {
                 if (event.success) {
                     boardRepository.acknowledgeOperation(event.operationId)
+                } else if (event.reason == "forbidden") {
+                    if (boardRepository.hasPendingOperation(event.operationId)) {
+                        recoverFromForbiddenOperation()
+                    }
                 } else {
                     boardRepository.markOperationFailed(
                         event.operationId,
@@ -460,5 +578,22 @@ class BoardViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+    private suspend fun recoverFromForbiddenOperation() {
+        if (forbiddenRecoveryInProgress) return
+
+        forbiddenRecoveryInProgress = true
+        boardRepository.discardLocalChanges(boardId)
+        boardRepository.updateCachedBoardRole(boardId, BoardRole.VIEWER)
+
+        _uiState.update {
+            it.copy(
+                role = BoardRole.VIEWER,
+                error = "Роль изменена: загружаю актуальную версию доски"
+            )
+        }
+
+        socketClient.requestSyncNow()
     }
 }

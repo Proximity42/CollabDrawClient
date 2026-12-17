@@ -235,6 +235,29 @@ class BoardRepository @Inject constructor(
             ).data
         }
 
+    suspend fun updateCachedBoardMetadata(
+        boardId: String,
+        title: String,
+        description: String?
+    ) {
+        val board = cachedBoardDao.getBoard(boardId) ?: return
+
+        cachedBoardDao.upsert(
+            board.copy(
+                title = title,
+                description = description
+            )
+        )
+    }
+
+    suspend fun updateCachedBoardRole(
+        boardId: String,
+        role: String
+    ) {
+        val board = cachedBoardDao.getBoard(boardId) ?: return
+        cachedBoardDao.upsert(board.copy(role = role))
+    }
+
     suspend fun getStrokes(boardId: String): List<Stroke> =
         cachedBoardObjectDao.getObjects(boardId)
             .mapNotNull { it.toStroke() }
@@ -340,6 +363,47 @@ class BoardRepository @Inject constructor(
         safeApiCall {
             cachedBoardObjectDao.deleteForBoard(boardId)
         }
+
+    suspend fun discardLocalChanges(boardId: String): Result<Unit> =
+        safeApiCall {
+            database.withTransaction {
+                pendingOperationDao.clearForBoard(boardId)
+                cachedBoardObjectDao.deleteForBoard(boardId)
+                updateBoardDirtyState(boardId)
+            }
+        }
+
+    suspend fun replaceWithServerState(
+        boardId: String,
+        serverObjects: List<BoardObjectDto>
+    ): Result<List<Stroke>> =
+        safeApiCall {
+            database.withTransaction {
+                val now = System.currentTimeMillis()
+                val serverEntities =
+                    serverObjects.mapNotNull { objectDto ->
+                        objectDto.toObjectEntity(boardId, now)
+                    }
+                val serverStrokes =
+                    serverObjects.mapNotNull { it.toStroke() }
+
+                pendingOperationDao.clearForBoard(boardId)
+                cachedBoardObjectDao.deleteForBoard(boardId)
+
+                if (serverEntities.isNotEmpty()) {
+                    cachedBoardObjectDao.upsertAll(serverEntities)
+                }
+
+                updateBoardDirtyState(boardId)
+
+                serverStrokes.sortedWith(
+                    compareBy({ it.zIndex }, { it.id })
+                )
+            }
+        }
+
+    suspend fun hasPendingOperation(operationId: String): Boolean =
+        pendingOperationDao.getByOperationId(operationId) != null
 
     /**
      * Готовит план синхронизации после join/sync.

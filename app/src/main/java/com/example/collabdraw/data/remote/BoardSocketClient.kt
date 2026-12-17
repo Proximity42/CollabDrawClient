@@ -35,6 +35,7 @@ import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -59,6 +60,23 @@ sealed interface BoardSocketEvent {
         val objectDto: BoardObjectDto
     ) : BoardSocketEvent
 
+    data class BoardUpdated(
+        val title: String,
+        val description: String?
+    ) : BoardSocketEvent
+
+    data class RoleUpdated(
+        val userId: Long,
+        val role: String
+    ) : BoardSocketEvent
+
+    data class MemberJoined(
+        val userId: Long,
+        val role: String,
+        val displayName: String?,
+        val email: String?
+    ) : BoardSocketEvent
+
     data object Cleared : BoardSocketEvent
 
     data class ConnectionChanged(
@@ -71,7 +89,8 @@ sealed interface BoardSocketEvent {
 
     data class OperationAcknowledged(
         val operationId: String,
-        val success: Boolean
+        val success: Boolean,
+        val reason: String?
     ) : BoardSocketEvent
 }
 
@@ -234,6 +253,10 @@ class BoardSocketClient @Inject constructor(
         return sent
     }
 
+    fun requestSyncNow() {
+        requestSync()
+    }
+
     private fun openSocket(currentBoardId: String, token: String) {
         val currentGeneration = generation.incrementAndGet()
         val request =
@@ -332,6 +355,75 @@ class BoardSocketClient @Inject constructor(
                 _events.tryEmit(BoardSocketEvent.Cleared)
             }
 
+            "board_updated" -> {
+                val title =
+                    payload["title"]
+                        ?.jsonPrimitive
+                        ?.contentOrNull
+                        ?: return
+                val description =
+                    payload["description"]
+                        ?.jsonPrimitive
+                        ?.contentOrNull
+
+                _events.tryEmit(
+                    BoardSocketEvent.BoardUpdated(
+                        title = title,
+                        description = description
+                    )
+                )
+            }
+
+            "member_role_updated" -> {
+                val userId =
+                    payload["user_id"]
+                        ?.jsonPrimitive
+                        ?.longOrNull
+                        ?: return
+                val role =
+                    payload["role"]
+                        ?.jsonPrimitive
+                        ?.contentOrNull
+                        ?: return
+
+                _events.tryEmit(
+                    BoardSocketEvent.RoleUpdated(
+                        userId = userId,
+                        role = role
+                    )
+                )
+            }
+
+            "member_joined" -> {
+                val userId =
+                    payload["user_id"]
+                        ?.jsonPrimitive
+                        ?.longOrNull
+                        ?: return
+                val role =
+                    payload["role"]
+                        ?.jsonPrimitive
+                        ?.contentOrNull
+                        ?: return
+                val displayName =
+                    payload["display_name"]
+                        ?.jsonPrimitive
+                        ?.contentOrNull
+                val email =
+                    payload["email"]
+                        ?.jsonPrimitive
+                        ?.contentOrNull
+
+                _events.tryEmit(
+                    BoardSocketEvent.MemberJoined(
+                        userId = userId,
+                        role = role,
+                        displayName = displayName,
+                        email = email
+                    )
+                )
+            }
+
             "phx_error", "phx_close" -> {
                 handleDisconnect(generation.get())
             }
@@ -399,11 +491,18 @@ class BoardSocketClient @Inject constructor(
             else -> {
                 val operationId = pendingRequests.remove(ref) ?: return
                 val status = payload["status"]?.jsonPrimitive?.contentOrNull
+                val reason =
+                    payload["response"]
+                        ?.jsonObject
+                        ?.get("reason")
+                        ?.jsonPrimitive
+                        ?.contentOrNull
 
                 _events.tryEmit(
                     BoardSocketEvent.OperationAcknowledged(
                         operationId = operationId,
-                        success = status == "ok"
+                        success = status == "ok",
+                        reason = reason
                     )
                 )
             }

@@ -20,9 +20,21 @@ val localProperties =
         }
     }
 
-val apiBaseUrl =
-    localProperties.getProperty("API_BASE_URL")
-        ?: providers.gradleProperty("API_BASE_URL").orElse("http://10.0.2.2:4000/").get()
+val apiProperties =
+    Properties().apply {
+        val file = rootProject.file("api.properties")
+        if (file.exists()) {
+            file.inputStream().use { load(it) }
+        }
+    }
+
+val rawApiBaseUrl =
+    providers.gradleProperty("API_BASE_URL").orNull
+        ?: apiProperties.getProperty("API_BASE_URL")
+        ?: localProperties.getProperty("API_BASE_URL")
+        ?: "http://10.0.2.2:4000/"
+
+val apiBaseUrl = rawApiBaseUrl.trimEnd('/') + "/"
 
 android {
     namespace = "com.example.collabdraw"
